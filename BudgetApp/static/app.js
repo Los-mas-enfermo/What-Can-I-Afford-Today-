@@ -1,413 +1,285 @@
-document.addEventListener('DOMContentLoaded', () => {
-    const form = document.getElementById('search-form');
-    const loadBtn = document.getElementById('search-btn');
-    const resultsSection = document.getElementById('results-section');
-    const resultsContainer = document.getElementById('results-container');
-    const historyList = document.getElementById('history-list');
+import { averagePrice, commuteLine, couldBuy, locate, money, planBudget, priceLine, toCents, UNIT_LABEL } from "./engine.js";
+import { setRain } from "./rain.js";
 
-    // Modal UI logic
-    const modal = document.getElementById('delete-modal');
-    const modalList = document.getElementById('modal-history-list');
-    const clearBtn = document.getElementById('clear-history-btn');
+const $ = (id) => document.getElementById(id);
+const KEY = "afford-today";
+const OLD_HISTORY = "budgetAppHistoryV6";
+const FIELDS = ["budget", "place", "place2", "tax", "miles", "days", "mpg"];
 
-    // Load history on mount
-    loadHistory();
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+};
+const read = (key) => {
+  try {
+    return JSON.parse(localStorage.getItem(key));
+  } catch {
+    return null;
+  }
+};
+let toastTimer;
+const toast = (text) => {
+  $("toast").textContent = text;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => ($("toast").textContent = ""), 3500);
+};
 
-    // Mobile Sidebar Toggle
-    const toggleBtn = document.getElementById('toggle-history-btn');
-    const sidebar = document.querySelector('.sidebar');
-    if (toggleBtn && sidebar) {
-        toggleBtn.addEventListener('click', () => {
-            sidebar.classList.toggle('collapsed');
-            toggleBtn.textContent = sidebar.classList.contains('collapsed') ? 'Show History' : 'Hide History';
-        });
-        
-        // Initial state for mobile
-        if (window.innerWidth < 600) {
-            sidebar.classList.add('collapsed');
-            toggleBtn.style.display = 'inline-block';
-        }
-    }
+const newId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+const toEntries = (texts) => texts.map((text) => ({ id: newId(), text }));
+const splitItems = (text) => text.split(/,(?!\d{3}\b)|\n/).map((part) => part.trim()).filter(Boolean);
 
-    // Dynamic Labels
-    function adjustLabels() {
-        const searchBtnText = document.querySelector('#search-btn .btn-text');
-        if (searchBtnText) {
-            searchBtnText.textContent = window.innerWidth < 480 ? 'Search' : 'Search local prices';
-        }
-        
-        const zipLabel = document.querySelector('label[for="zip"]');
-        if (zipLabel) {
-            zipLabel.textContent = window.innerWidth < 400 ? 'Zip' : 'Zip Code';
-        }
-    }
-    window.addEventListener('resize', adjustLabels);
-    adjustLabels();
+/** Searches made with the earlier version become saved lists, once. */
+const oldLists = () => {
+  const history = read(OLD_HISTORY);
+  const seen = new Set();
+  return (Array.isArray(history) ? history : [])
+    .filter((entry) => typeof entry?.items === "string" && !seen.has(entry.items) && seen.add(entry.items))
+    .map((entry) => ({ id: newId(), place: entry.zip === "Commute" ? "" : String(entry.zip ?? ""), items: splitItems(entry.items) }));
+};
 
-    // Mode Toggle Logic
-    const modeStandard = document.getElementById('mode-standard');
-    const modeCommute = document.getElementById('mode-commute');
-    const zipContainer = document.getElementById('zip-container');
-    const commuteContainer = document.getElementById('commute-container');
-    let isCommuteMode = false;
+const saved = read(KEY);
+const state = {
+  fields: {},
+  items: toEntries(["4 gallons of milk", "12 gallons of gas", "5 lbs of tomatoes"]),
+  own: {},
+  rain: true,
+  ...saved,
+  saved: saved?.saved ?? oldLists(),
+};
+const save = () => {
+  try {
+    localStorage.setItem(KEY, JSON.stringify(state));
+  } catch {
+    toast("This browser isn't letting the app save. Your list will be gone when you close it.");
+  }
+};
 
-    if (modeStandard && modeCommute) {
-        modeStandard.onclick = () => {
-            isCommuteMode = false;
-            modeStandard.classList.add('active');
-            modeCommute.classList.remove('active');
-            zipContainer.style.display = 'flex';
-            commuteContainer.style.display = 'none';
-        };
-        modeCommute.onclick = () => {
-            isCommuteMode = true;
-            modeCommute.classList.add('active');
-            modeStandard.classList.remove('active');
-            zipContainer.style.display = 'none';
-            commuteContainer.style.display = 'flex';
-        };
-    }
-
-    // Attach Manage/Clear History functionality to summon Modal
-    if (clearBtn && modal) {
-        clearBtn.addEventListener('click', () => {
-            let hist = JSON.parse(localStorage.getItem('budgetAppHistoryV6') || '[]');
-            if (hist.length === 0) return alert("You don't have any recent searches saved to clear!");
-            
-            modalList.innerHTML = '';
-            hist.forEach(h => {
-                const lbl = document.createElement('label');
-                lbl.className = 'modal-checkbox-item';
-                const shortItems = h.items.length > 35 ? h.items.substring(0,35) + '...' : h.items;
-                lbl.innerHTML = `
-                    <input type="checkbox" value="${h.id}" class="delete-checkbox">
-                    <span><strong>${h.zip}</strong> &nbsp;—&nbsp; <span style="color:#cbd5e1;">${shortItems}</span></span>
-                `;
-                modalList.appendChild(lbl);
-            });
-            modal.showModal();
-        });
-
-        document.getElementById('modal-cancel').onclick = () => {
-            modal.close();
-        };
-
-        document.getElementById('modal-delete-all').onclick = () => {
-            if(confirm("Permanently wipe all historical searches?")) {
-                localStorage.removeItem('budgetAppHistoryV6');
-                loadHistory();
-                modal.close();
-            }
-        };
-
-        document.getElementById('modal-delete-selected').onclick = () => {
-            const checkboxes = document.querySelectorAll('.delete-checkbox:checked');
-            if (checkboxes.length === 0) return alert("Please select at least one search to delete.");
-            const idsToDelete = Array.from(checkboxes).map(c => parseInt(c.value));
-            let hist = JSON.parse(localStorage.getItem('budgetAppHistoryV6') || '[]');
-            hist = hist.filter(h => !idsToDelete.includes(h.id));
-            localStorage.setItem('budgetAppHistoryV6', JSON.stringify(hist));
-            loadHistory();
-            modal.close();
-        };
-    }
-
-    form.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const zip = document.getElementById('zip').value;
-        const radius = document.getElementById('radius').value;
-        const itemsInput = document.getElementById('custom-items').value;
-        const items = itemsInput.split(',').map(i => i.trim()).filter(i => i);
-
-        if (items.length === 0) {
-            alert('Please enter at least one item.');
-            return;
-        }
-
-        loadBtn.classList.add('loading');
-        resultsSection.classList.add('hidden');
-        resultsContainer.innerHTML = '';
-        
-        try {
-            const endpoint = window.location.protocol === 'file:' ? 'http://127.0.0.1:8000/search' : '/search';
-            const res = await fetch(endpoint, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ 
-                    zip: isCommuteMode ? null : zip, 
-                    radius: parseInt(radius), 
-                    items,
-                    origin_zip: isCommuteMode ? document.getElementById("origin-zip").value : null, 
-                    dest_zip: isCommuteMode ? document.getElementById("dest-zip").value : null 
-                })
-            });
-
-            if(!res.ok) {
-                const txt = await res.text();
-                throw new Error(txt || "Search failed");
-            }
-            
-            const data = await res.json();
-            renderResults(data, isCommuteMode ? 'Commute' : zip);
-            saveHistory(isCommuteMode ? 'Commute' : zip, items, data);
-
-        } catch (error) {
-            console.error(error);
-            alert("Failed to retrieve local prices.");
-            resultsContainer.innerHTML = `<p style="color:#ff6b6b; padding: 1rem; background: rgba(255,0,0,0.1); border-radius: 8px;">Error: ${error.message}</p>`;
-            resultsSection.classList.remove('hidden');
-        } finally {
-            loadBtn.classList.remove('loading');
-        }
-    });
-
-    function renderResults(data, zipLabel) {
-        resultsContainer.innerHTML = '';
-        resultsSection.classList.remove('hidden');
-
-        if (data.is_commute) {
-            const results = data.results;
-            const labels = data.location_labels || Object.keys(results);
-            const zips = Object.keys(results);
-            
-            if (zips.length === 0) {
-                resultsContainer.innerHTML = '<p>No data found.</p>';
-                return;
-            }
-
-            // Iterate through the results by ZIP
-            zips.forEach((z, idx) => {
-                const label = labels[idx] || z;
-                const title = idx === 0 ? "Start Location" : "End Location";
-                renderGroup(label, results[z], title);
-            });
-        } else {
-            const results = Array.isArray(data.results) ? data.results : [];
-            if (results.length === 0) {
-                resultsContainer.innerHTML = '<p>No data found.</p>';
-                return;
-            }
-            renderStoreList(results);
-        }
-    }
-
-    function renderGroup(location, stores, title) {
-        const groupHeader = document.createElement('h3');
-        groupHeader.className = 'commute-group-header';
-        groupHeader.innerHTML = `<span style="color: #6366f1;">${title}</span> (${location})`;
-        groupHeader.style.gridColumn = '1 / -1';
-        groupHeader.style.marginTop = '2rem';
-        groupHeader.style.marginBottom = '1rem';
-        groupHeader.style.borderBottom = '1px solid rgba(255,255,255,0.1)';
-        groupHeader.style.paddingBottom = '0.5rem';
-        resultsContainer.appendChild(groupHeader);
-        
-        if (!stores || stores.length === 0) {
-            const empty = document.createElement('p');
-            empty.textContent = 'No data found for this location.';
-            empty.style.gridColumn = '1 / -1';
-            resultsContainer.appendChild(empty);
-            return;
-        }
-
-        renderStoreList(stores);
-    }
-
-    function renderStoreList(results) {
-        results.forEach(storeData => {
-            if (Object.keys(storeData.prices || {}).length === 0) return;
-
-            const card = document.createElement('div');
-            card.className = 'result-card';
-            
-            let pricesHtml = '';
-            for(const [itm, priceData] of Object.entries(storeData.prices || {})) {
-                let unit = '';
-                const itmLower = itm.toLowerCase();
-                if (storeData.type.toLowerCase() === 'fuel') {
-                    unit = (itmLower.includes('ev') || itmLower.includes('charging') || itmLower.includes('kw')) ? ' / kW' : ' / gal';
-                } else if (storeData.type.toLowerCase() === 'grocery') {
-                    const lbItems = ['orange', 'apple', 'banana', 'chicken', 'beef', 'pork', 'meat', 'steak', 'produce', 'grape', 'carrot', 'potato', 'onion', 'lettuce', 'tomato', 'ground'];
-                    if (lbItems.some(lb => itmLower.includes(lb))) unit = ' / lb';
-                }
-                
-                let displayTotal = 0;
-                let unitPriceText = '';
-                if (typeof priceData === 'object' && priceData !== null) {
-                    displayTotal = priceData.total;
-                    if (priceData.qty !== 1) {
-                        unitPriceText = `<span style="font-size:0.85rem; color:#94a3b8; margin-right: 8px;">($${priceData.unit_price.toFixed(2)}${unit})</span>`;
-                    } else if (unit) {
-                        unitPriceText = `<span style="font-size:0.85rem; color:#94a3b8; margin-right: 8px;">${unit}</span>`;
-                    }
-                } else {
-                    displayTotal = priceData;
-                    if (unit) unitPriceText = `<span style="font-size:0.85rem; color:#94a3b8; margin-right: 8px;">${unit}</span>`;
-                }
-
-                pricesHtml += `
-                    <div class="price-item" style="display:flex; justify-content:space-between; align-items:center;">
-                        <span class="item-name">${itm}</span>
-                        <div style="display:flex; align-items:center;">
-                            ${unitPriceText}
-                            <span class="item-val" style="font-size:1.1rem;">$${displayTotal.toFixed(2)}</span>
-                        </div>
-                    </div>
-                `;
-            }
-            
-            let totalHtml = (storeData.type.toLowerCase() !== 'fuel') ? `
-                <div class="store-total">
-                    <span>Basket Total</span>
-                    <span>$${(storeData.total || 0).toFixed(2)}</span>
-                </div>` : '';
-
-            card.innerHTML = `
-                <div class="store-name">${storeData.store}</div>
-                <div class="store-type">${storeData.type}</div>
-                <div class="price-list">${pricesHtml}</div>
-                ${totalHtml}
-            `;
-            resultsContainer.appendChild(card);
-        });
-    }
-
-    function saveHistory(zip, items, data) {
-        let history = JSON.parse(localStorage.getItem('budgetAppHistoryV6') || '[]');
-        const entry = { id: Date.now(), zip, date: new Date().toLocaleDateString(), items: items.join(', '), data };
-        history.unshift(entry);
-        if (history.length > 100) history = history.slice(0, 100); 
-        localStorage.setItem('budgetAppHistoryV6', JSON.stringify(history));
-        loadHistory();
-    }
-
-    function loadHistory() {
-        let history = JSON.parse(localStorage.getItem('budgetAppHistoryV6') || '[]');
-        if (history.length === 0) {
-            historyList.innerHTML = '<p class="empty-state">No recent searches</p>';
-            return;
-        }
-
-        historyList.innerHTML = '';
-        history.forEach(item => {
-            const div = document.createElement('div');
-            div.className = 'history-item';
-            div.style.display = 'flex';
-            div.style.justifyContent = 'space-between';
-            div.style.alignItems = 'center';
-            div.innerHTML = `
-                <div style="flex:1; cursor:pointer;" class="clickable-history">
-                    <div class="history-item-zip">Zip: ${item.zip}</div>
-                    <div class="history-item-date">${item.date} • ${item.items.substring(0, 30)}...</div>
-                </div>
-                <button class="delete-btn" style="background:none; border:none; color:#64748b; font-size:1.3rem; margin-left:8px; cursor:pointer; transition:0.2s;" title="Delete">&times;</button>
-            `;
-            
-            div.querySelector('.clickable-history').onclick = () => {
-                const zipInput = document.getElementById('zip');
-                if (item.zip === 'Commute') {
-                    modeCommute.click();
-                } else {
-                    modeStandard.click();
-                    zipInput.value = item.zip;
-                }
-                document.getElementById('custom-items').value = item.items;
-                renderResults(item.data, item.zip);
-            };
-
-            div.querySelector('.delete-btn').onclick = (e) => {
-                e.stopPropagation();
-                let hist = JSON.parse(localStorage.getItem('budgetAppHistoryV6') || '[]');
-                hist = hist.filter(h => h.id !== item.id);
-                localStorage.setItem('budgetAppHistoryV6', JSON.stringify(hist));
-                loadHistory();
-            };
-            historyList.appendChild(div);
-        });
-    }
-});
-
-// --- Final Matrix Fire Rain Background ---
-(function() {
-    const canvas = document.getElementById("canvas");
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-
-    let width, height, columns, drops;
-    
-    function getFontSize() {
-        return Math.min(70, Math.max(30, window.innerWidth / 15));
-    }
-
-    function init() {
-        width = canvas.width = window.innerWidth;
-        height = canvas.height = window.innerHeight;
-        const fontSize = getFontSize();
-        columns = Math.floor(width / fontSize);
-        drops = Array(columns).fill(0).map(() => Math.random() * -height);
-    }
-
-    window.addEventListener("resize", init);
-    init();
-
-    let particles = [];
-    function getColor(y) {
-        if (y < height * 0.4) return "rgb(0,255,70)";
-        if (y < height * 0.65) return "rgb(255,140,0)";
-        return "rgb(255,50,50)";
-    }
-
-    function createParticle(x, y) {
-        return { x, y, vx: (Math.random() - 0.5) * 0.5, vy: -Math.random() * 2 - 1, life: Math.random() * 50 + 50, size: Math.random() * 3 + 2 };
-    }
-
-    function draw() {
-        const fontSize = getFontSize();
-        ctx.fillStyle = "rgba(0,0,0,0.12)";
-        ctx.fillRect(0, 0, width, height);
-        ctx.font = fontSize + "px monospace";
-
-        for (let i = 0; i < drops.length; i++) {
-            const x = i * fontSize;
-            const y = drops[i];
-
-            if (y > height * (2/3)) {
-                if (Math.random() > 0.5) particles.push(createParticle(x, y));
-                ctx.fillStyle = "rgb(255,80,0)";
-            } else {
-                ctx.fillStyle = getColor(y);
-            }
-
-            ctx.fillText("$", x, y);
-            drops[i] += 8.064; 
-            if (drops[i] > height && Math.random() > 0.975) drops[i] = Math.random() * -100;
-        }
-
-        particles.forEach((p, i) => {
-            p.x += p.vx + (Math.random() - 0.5) * 0.3;
-            p.y += p.vy;
-            p.life--;
-            if (p.life <= 0) {
-                particles.splice(i, 1);
-            } else {
-                const intensity = p.life / 100;
-                ctx.beginPath();
-                ctx.fillStyle = `rgba(255, ${Math.floor(150 * intensity)}, 0, ${intensity})`;
-                ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-                ctx.fill();
-            }
-        });
-
-        requestAnimationFrame(draw);
-    }
-    draw();
-})();
-
-// Register Service Worker
-if ('serviceWorker' in navigator) {
-    window.addEventListener('load', () => {
-        navigator.serviceWorker.register('sw.js')
-            .then(reg => console.log('SW Registered', reg))
-            .catch(err => console.log('SW Registration failed', err));
-    });
+const load = async (file) => {
+  const response = await fetch(file);
+  if (!response.ok) throw new Error(file);
+  return response.json();
+};
+let catalog;
+let prices;
+try {
+  [catalog, prices] = await Promise.all([load("data/catalog.json"), load("data/prices.json")]);
+} catch (error) {
+  $("headline").textContent = "Prices didn't load. Check your connection and reopen the app.";
+  throw error;
 }
+
+const amountOf = (id) => {
+  const text = $(id).value.replace(/[,\s%]/g, "");
+  return /^\d*\.?\d+$|^\d+\.$/.test(text) ? Number(text) : 0;
+};
+const monthName = (month) => new Date(`${month}-15T12:00:00`).toLocaleDateString("en-US", { month: "short", year: "numeric" });
+const perUnit = (price, unit) => `${price < 1 ? `$${price.toFixed(3).replace(/0$/, "")}` : money(Math.round(price * 100))}${unit === "each" ? " each" : `/${UNIT_LABEL[unit] ?? unit}`}`;
+const tidy = (amount) => amount.toLocaleString("en-US", { maximumFractionDigits: amount < 10 ? 2 : 1 });
+
+const plan = (placeText) => {
+  const context = { catalog, prices, place: locate(placeText), own: state.own, taxPercent: Math.min(amountOf("tax"), 30) };
+  const commute = commuteLine({ miles: amountOf("miles"), days: amountOf("days"), mpg: amountOf("mpg") }, context);
+  const lines = state.items.map((entry) => priceLine(entry, context));
+  return { ...planBudget(commute ? [commute, ...lines] : lines, toCents($("budget").value)), context };
+};
+
+const describe = (line) => {
+  if (line.problem === "price") return "No average for this one. Tap to enter its price.";
+  if (line.problem === "unit") return `Priced by the ${UNIT_LABEL[line.unit]}. Try writing the amount that way.`;
+  if (line.source === "spend") return "Set amount";
+  const parts = [`${tidy(line.amount)} ${line.unit === "each" ? "×" : `${UNIT_LABEL[line.unit] ?? line.unit} at`} ${perUnit(line.price, line.unit)}`];
+  if (line.source === "own") parts.push("your price");
+  else {
+    parts.push(catalog.areas[line.area]);
+    if (line.yearAgo) {
+      const change = Math.round((line.price / line.yearAgo - 1) * 100);
+      if (change) parts.push(`${change > 0 ? "up" : "down"} ${Math.abs(change)}% in a year`);
+    }
+  }
+  if (line.note) parts.push(line.note);
+  return parts.join(" · ");
+};
+
+const change = (update) => {
+  update();
+  save();
+  render();
+};
+
+const renderLine = (line, index) => {
+  const at = state.items.findIndex((entry) => entry.id === line.id);
+  const mark = line.fits === null ? "" : line.fits ? "✓" : "✕";
+  const status = line.fits === null ? "" : line.fits ? "Fits. " : "Doesn't fit. ";
+  const row = el("li", { className: line.fits === false ? "no" : line.fits ? "yes" : "" },
+    el("span", { className: "mark", ariaHidden: "true", textContent: mark }),
+    el("div", { className: "what" }, el("span", { className: "hidden", textContent: status }), el("strong", { textContent: line.text }), el("span", { className: "small", textContent: describe(line) })),
+  );
+  const canPrice = line.problem !== "unit" && line.source !== "spend";
+  const priceText = line.cents === null ? (canPrice ? "Add price" : "–") : money(line.cents);
+  row.append(canPrice
+    ? el("button", { type: "button", className: "price", textContent: priceText, ariaLabel: `${priceText}. Change the price of ${line.name}`, onclick: () => openPrice(line) })
+    : el("span", { className: "price", textContent: priceText }));
+  if (at >= 0) {
+    row.append(el("div", { className: "tools" },
+      el("button", { type: "button", textContent: "↑", disabled: at === 0, ariaLabel: `Move ${line.text} up`, onclick: () => change(() => state.items.splice(at - 1, 0, ...state.items.splice(at, 1))) }),
+      el("button", { type: "button", textContent: "×", ariaLabel: `Remove ${line.text}`, onclick: () => change(() => state.items.splice(at, 1)) }),
+    ));
+  }
+  row.dataset.index = index;
+  return row;
+};
+
+const renderIdeas = (result) => {
+  const chosen = new Set(result.lines.map((line) => line.key));
+  const ideas = [];
+  for (const id of ["gas", "eggs", "milk", "chicken-breast", "rice", "bananas", "ground-beef", "potatoes"]) {
+    const item = catalog.items.find((entry) => entry.id === id);
+    const price = state.own[id]?.price ?? averagePrice(item, result.context.place, prices)?.price;
+    if (!price || chosen.has(id)) continue;
+    const taxed = item.kind === "fuel" ? price : price * (1 + result.context.taxPercent / 100);
+    const amount = couldBuy(result.left, taxed, item.kind === "fuel" ? 0.1 : 1);
+    if (amount > 0) ideas.push(el("li", {}, el("strong", { textContent: `${tidy(amount)} ${UNIT_LABEL[item.unit]}` }), ` ${item.name.toLowerCase()}`));
+  }
+  $("leftover").hidden = !(result.left > 0) || ideas.length === 0;
+  $("ideas").replaceChildren(...ideas.slice(0, 5));
+};
+
+const render = () => {
+  const result = plan($("place").value);
+  const budget = toCents($("budget").value);
+  const { place } = result.context;
+  const skipped = result.lines.filter((line) => line.fits === false).length;
+  const missing = result.unknown ? ` ${result.unknown} ${result.unknown === 1 ? "item isn't" : "items aren't"} counted yet.` : "";
+
+  $("answer").dataset.state = budget === null || !result.lines.length ? "" : result.short ? "short" : "ok";
+  if (!result.lines.length) $("headline").textContent = "Add something you need.";
+  else if (budget === null) $("headline").textContent = `About ${money(result.total)}`;
+  else if (result.short) $("headline").textContent = `${money(result.short)} short`;
+  else $("headline").textContent = result.unknown ? `${money(result.left)} left so far` : `Yes, with ${money(result.left)} left`;
+  $("summary").textContent = !result.lines.length ? "" : (budget === null
+    ? "Enter what you have to see what fits."
+    : result.short
+      ? `The whole list is about ${money(result.total)}. Going in order, you can get ${result.lines.length - skipped - result.unknown} of ${result.lines.length} for ${money(result.spent)}.`
+      : `The whole list is about ${money(result.total)}.`) + missing;
+  $("bar").style.width = `${budget ? Math.min(100, (result.total / budget) * 100) : 0}%`;
+  $("place-note").textContent = place.found
+    ? `Using the closest published averages: ${place.areas.slice(0, -1).map((area) => catalog.areas[area].replace(" average", "")).join(", then ")}.`
+    : $("place").value.trim() ? "I don't recognize that place, so these are U.S. averages. Try a ZIP code or “City, ST”." : "Showing U.S. averages until you enter a place.";
+
+  $("list").replaceChildren(...result.lines.map(renderLine));
+  renderIdeas(result);
+
+  const other = $("place2").value.trim();
+  if (!other) $("compare").textContent = "";
+  else {
+    const second = plan(other);
+    const difference = second.total - result.total;
+    $("compare").textContent = !second.context.place.found ? "I don't recognize that place."
+      : difference === 0 ? `About the same in ${other}: ${money(second.total)}.`
+        : `The same list in ${other} is about ${money(second.total)}, ${money(Math.abs(difference))} ${difference > 0 ? "more" : "less"}.`;
+  }
+
+  $("saved").hidden = state.saved.length === 0;
+  $("saved-list").replaceChildren(...state.saved.map((list) => el("li", {},
+    el("button", {
+      type: "button", className: "open", textContent: list.items.join(", "),
+      onclick: () => {
+        const before = state.items;
+        change(() => {
+          state.items = toEntries(list.items);
+          if (list.place) $("place").value = state.fields.place = list.place;
+        });
+        undo("List opened.", () => (state.items = before));
+      },
+    }),
+    el("button", { type: "button", textContent: "×", ariaLabel: `Delete saved list ${list.items.join(", ")}`, onclick: () => change(() => (state.saved = state.saved.filter((other) => other !== list))) }),
+  )));
+};
+
+const undo = (text, restore) => {
+  toast(text);
+  $("toast").append(" ", el("button", { type: "button", textContent: "Undo", onclick: () => { change(restore); toast(""); } }));
+};
+
+let editing = null;
+const openPrice = (line) => {
+  editing = line;
+  const mine = state.own[line.ownKey];
+  const unit = UNIT_LABEL[line.unit] ?? line.unit;
+  $("price-title").textContent = line.name;
+  $("price-label").textContent = line.unit === "each" ? "Price for one" : `Price per ${unit}`;
+  $("price-input").value = mine?.price ?? "";
+  $("price-note").textContent = line.source === "average" ? `The ${catalog.areas[line.area]} was ${perUnit(line.price, line.unit)} in ${monthName(line.month)}.` : mine ? `You entered this on ${mine.date}.` : "";
+  $("price-reset").hidden = !mine;
+  $("price-reset").textContent = line.ownKey.startsWith("other:") ? "Remove price" : "Use the average";
+  $("price-dialog").showModal();
+};
+$("price-form").addEventListener("submit", (event) => {
+  const text = $("price-input").value.replace(/[$,\s]/g, "");
+  const price = Number(text);
+  if (!text || !(price > 0) || !Number.isFinite(price)) {
+    event.preventDefault();
+    $("price-note").textContent = "Enter a price above zero, like 3.49.";
+    return;
+  }
+  change(() => (state.own[editing.ownKey] = { price, date: new Date().toLocaleDateString("en-US") }));
+});
+$("price-reset").onclick = () => {
+  change(() => delete state.own[editing.ownKey]);
+  $("price-dialog").close();
+};
+$("price-cancel").onclick = () => $("price-dialog").close();
+
+for (const id of FIELDS) {
+  $(id).value = state.fields[id] ?? "";
+  $(id).addEventListener("input", () => change(() => (state.fields[id] = $(id).value)));
+}
+if (amountOf("miles")) $("commute").open = true;
+
+$("add").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const items = splitItems($("new-item").value);
+  if (!items.length) return;
+  change(() => state.items.push(...toEntries(items)));
+  $("new-item").value = "";
+});
+$("clear-list").onclick = () => {
+  if (!state.items.length) return;
+  const before = state.items;
+  change(() => (state.items = []));
+  undo("List cleared.", () => (state.items = before));
+};
+$("save-list").onclick = () => {
+  const items = state.items.map((entry) => entry.text);
+  if (!items.length) return toast("Add something first.");
+  const same = (list) => list.items.join("\n") === items.join("\n");
+  change(() => (state.saved = [{ id: newId(), place: $("place").value.trim(), items }, ...state.saved.filter((list) => !same(list))].slice(0, 100)));
+  toast("List saved on this device.");
+};
+$("rain-on").checked = state.rain;
+$("rain-on").onchange = () => {
+  state.rain = $("rain-on").checked;
+  setRain(state.rain);
+  save();
+};
+setRain(state.rain);
+
+$("suggestions").replaceChildren(...catalog.items.map((item) => el("option", { value: item.name })));
+const newest = Object.values(prices.items).flatMap((areas) => Object.values(areas).map((entry) => entry.month)).sort().at(-1);
+$("source").textContent = `Average prices for ${monthName(newest)}, from the U.S. Bureau of Labor Statistics by way of FRED, St. Louis Fed.`;
+render();
+
+let installEvent = null;
+addEventListener("beforeinstallprompt", (event) => {
+  event.preventDefault();
+  installEvent = event;
+  $("install").hidden = false;
+});
+addEventListener("appinstalled", () => ($("install").hidden = true));
+// iPhones have no install prompt a page can open, so say where the button is.
+const onIphone = /iPhone|iPad/.test(navigator.userAgent);
+if (onIphone && !navigator.standalone) $("install").hidden = false;
+$("install").onclick = () => (installEvent ? installEvent.prompt() : toast("In Safari, tap Share, then Add to Home Screen."));
+
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
